@@ -30,17 +30,19 @@ schema.
   classifies each fill as `organic`, `mm_provided`, `protocol_initiated` or
   `self_trade`.
 
+## Simulation
+
+`src/sim/simulate.ts` runs the real runner, breakers and store against a paper
+venue with simulated order flow (external takers arrive with probability
+decaying exponentially in our quote's distance from mid). `npm run sim` prints
+the target report from `TARGETS.md`.
+
 ## Not yet implemented
 
-These pieces are chain-specific and are defined as interfaces only:
-
-- `Venue` adapter (`src/venue/types.ts`): placing and cancelling post-only
-  orders with self-trade prevention on the chosen order-book market (e.g.
-  OpenBook v2), plus AMM swaps for the rebalancer.
-- `FeeSource` adapter (`src/rewards/claimLoop.ts`): the Pump.fun / PumpSwap
-  creator-fee read and claim instructions.
-- Chain indexer that writes `fills`, `fee_claims` and `treasury_transfers`.
-- Main loop wiring quotes, breakers, claims and funding together.
+- Live `Venue` adapter (order-book quotes + AMM rebalancer swaps)
+- Live `FeeSource` adapter (Pump.fun / PumpSwap creator-fee claim)
+- Postgres `Store` and the chain indexer
+- Process entry point wiring runner, claim loop and funding
 
 ## Run
 
@@ -48,4 +50,9 @@ These pieces are chain-specific and are defined as interfaces only:
 npm install
 npm test
 npm run typecheck
+npm run sim
 ```
+
+## Risks
+
+_To be filled in at the end of the build._

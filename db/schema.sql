@@ -124,7 +124,7 @@ CREATE TABLE inventory_snapshots (
   mid             NUMERIC(38, 18),
   value_sol       NUMERIC(38, 9) GENERATED ALWAYS AS (quote_sol + base_qty * COALESCE(mid, 0)) STORED,
   deviation       NUMERIC(8, 5),     -- inventory ratio minus target
-  band            TEXT CHECK (band IN ('NORMAL', 'SKEWED', 'ONE_SIDED', 'STOP')),
+  band            TEXT CHECK (band IN ('NORMAL', 'SKEWED', 'DEFENSIVE', 'STOP')),
   PRIMARY KEY (taken_at, wallet)
 );
 

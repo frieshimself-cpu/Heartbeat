@@ -6,8 +6,8 @@
 //
 // Bands on |d|:
 //   [0, inner)            NORMAL    symmetric sizes, reservation price skewed by d
-//   [inner, outer)        SKEWED    side that adds exposure is shrunk linearly
-//   [outer, hard)         ONE_SIDED only the side that reduces exposure is quoted
+//   [inner, outer)        SKEWED    side that adds exposure is shrunk linearly, down to the minDepthSol floor
+//   [outer, hard)         DEFENSIVE exposure-adding side keeps only minDepthSol, as one order at depthBandBps
 //   [hard, ∞)             STOP      no quotes; rebalancer and/or breaker take over
 
 import type { MarketSpec, Quote, Side } from "../venue/types.ts";
@@ -17,15 +17,18 @@ export interface QuotingParams {
   innerBand: number; // e.g. 0.05
   outerBand: number; // e.g. 0.15
   hardBand: number; // e.g. 0.25
-  baseSpreadBps: number; // full spread at zero vol, e.g. 80
-  minSpreadBps: number; // floor on full spread, e.g. 40
+  baseSpreadBps: number; // full spread at zero vol
+  minSpreadBps: number; // floor on full spread
   volSpreadMult: number; // added full-spread bps per 1bps of 1-min realized vol
   skewBpsAtOuter: number; // reservation-price shift when |d| == outerBand
   levels: number; // levels per side
-  levelStepBps: number; // distance between levels
+  levelStepBps: number; // preferred distance between levels (compressed to fit depthBandBps)
+  minLevelStepBps: number; // never compress below this
   baseLevelNotionalSol: number; // size of level 0, in SOL notional
   levelSizeGrowth: number; // multiplier per level outward, e.g. 1.5
   maxSideInventoryFrac: number; // max fraction of available inventory committed per side
+  depthBandBps: number; // all levels are placed within this distance of mid when possible
+  minDepthSol: number; // each quoted side carries at least this notional within depthBandBps, budget permitting
 }
 
 export const DEFAULT_QUOTING_PARAMS: QuotingParams = {
@@ -33,18 +36,21 @@ export const DEFAULT_QUOTING_PARAMS: QuotingParams = {
   innerBand: 0.05,
   outerBand: 0.15,
   hardBand: 0.25,
-  baseSpreadBps: 80,
-  minSpreadBps: 40,
-  volSpreadMult: 2,
+  baseSpreadBps: 50,
+  minSpreadBps: 30,
+  volSpreadMult: 1,
   skewBpsAtOuter: 60,
   levels: 4,
-  levelStepBps: 40,
-  baseLevelNotionalSol: 0.25,
+  levelStepBps: 30,
+  minLevelStepBps: 5,
+  baseLevelNotionalSol: 0.4,
   levelSizeGrowth: 1.5,
-  maxSideInventoryFrac: 0.5,
+  maxSideInventoryFrac: 0.6,
+  depthBandBps: 190,
+  minDepthSol: 2.1,
 };
 
-export type Band = "NORMAL" | "SKEWED" | "ONE_SIDED" | "STOP";
+export type Band = "NORMAL" | "SKEWED" | "DEFENSIVE" | "STOP";
 
 export interface InventoryState {
   baseQty: number; // tokens held in maker wallet
@@ -75,7 +81,7 @@ export function inventoryRatio(inv: InventoryState, mid: number): number {
 export function classifyBand(absDev: number, p: QuotingParams): Band {
   if (absDev < p.innerBand) return "NORMAL";
   if (absDev < p.outerBand) return "SKEWED";
-  if (absDev < p.hardBand) return "ONE_SIDED";
+  if (absDev < p.hardBand) return "DEFENSIVE";
   return "STOP";
 }
 
@@ -103,7 +109,7 @@ export function buildQuotes(input: QuoteInput, spec: MarketSpec, p: QuotingParam
   const addsExposure: Side = d > 0 ? "bid" : "ask"; // buying more token when long adds exposure
   const sideFactor = (side: Side): number => {
     if (side !== addsExposure || band === "NORMAL") return 1;
-    if (band === "ONE_SIDED") return 0;
+    if (band === "DEFENSIVE") return 0;
     // SKEWED: linear from 1 at innerBand to 0 at outerBand
     return Math.max(0, 1 - (Math.abs(d) - p.innerBand) / (p.outerBand - p.innerBand));
   };
@@ -111,25 +117,39 @@ export function buildQuotes(input: QuoteInput, spec: MarketSpec, p: QuotingParam
   const quotes: Quote[] = [];
   for (const side of ["bid", "ask"] as const) {
     const factor = sideFactor(side);
-    if (factor <= 0) continue;
-
-    // Budget for this side, in tokens.
+    const sign = side === "bid" ? -1 : 1;
     const budgetTokens =
-      side === "bid"
-        ? (inventory.quoteSol * p.maxSideInventoryFrac) / mid
-        : inventory.baseQty * p.maxSideInventoryFrac;
+      side === "bid" ? (inventory.quoteSol * p.maxSideInventoryFrac) / mid : inventory.baseQty * p.maxSideInventoryFrac;
+
+    if (factor <= 0) {
+      // DEFENSIVE: keep the depth floor on the exposure-adding side, at the far edge of the depth band.
+      const raw = mid * (1 + (sign * p.depthBandBps) / 1e4);
+      const price = side === "bid" ? floorTo(raw, spec.tickSize) : ceilTo(raw, spec.tickSize);
+      const size = floorTo(Math.min(p.minDepthSol / price, budgetTokens), spec.lotSize);
+      if (price > 0 && size >= spec.minOrderSize) quotes.push({ side, price, size, level: 0 });
+      continue;
+    }
+
+    // Level 0: reservation price ± half spread, never inside minSpread/2 of mid.
+    const rawOff = (sign * (reservationPrice * (1 + (sign * halfSpreadBps) / 1e4) - mid) / mid) * 1e4;
+    const off0 = Math.max(rawOff, p.minSpreadBps / 2);
+    // Compress level spacing so the outermost level stays inside depthBandBps.
+    const room = p.levels > 1 ? (p.depthBandBps - off0) / (p.levels - 1) : p.levelStepBps;
+    const step = Math.max(p.minLevelStepBps, Math.min(p.levelStepBps, room));
+
+    // Sizes: geometric ladder, shrunk by the band factor, then floored to minDepthSol.
+    let notionals = Array.from({ length: p.levels }, (_, i) => p.baseLevelNotionalSol * Math.pow(p.levelSizeGrowth, i) * factor);
+    const inBand = notionals.reduce((a, n, i) => (off0 + i * step <= p.depthBandBps ? a + n : a), 0);
+    if (inBand > 0 && inBand < p.minDepthSol) notionals = notionals.map((n) => (n * p.minDepthSol) / inBand);
+
     let committed = 0;
 
     for (let level = 0; level < p.levels; level++) {
-      const offsetBps = halfSpreadBps + level * p.levelStepBps;
-      const raw = side === "bid" ? reservationPrice * (1 - offsetBps / 1e4) : reservationPrice * (1 + offsetBps / 1e4);
-      // Never quote through mid on either side, even with heavy skew.
-      const bounded = side === "bid" ? Math.min(raw, mid * (1 - p.minSpreadBps / 2e4)) : Math.max(raw, mid * (1 + p.minSpreadBps / 2e4));
-      const price = side === "bid" ? floorTo(bounded, spec.tickSize) : ceilTo(bounded, spec.tickSize);
+      const off = off0 + level * step;
+      const raw = mid * (1 + (sign * off) / 1e4);
+      const price = side === "bid" ? floorTo(raw, spec.tickSize) : ceilTo(raw, spec.tickSize);
       if (price <= 0) break;
-
-      const notional = p.baseLevelNotionalSol * Math.pow(p.levelSizeGrowth, level) * factor;
-      let size = floorTo(Math.min(notional / price, budgetTokens - committed), spec.lotSize);
+      const size = floorTo(Math.min(notionals[level]! / price, budgetTokens - committed), spec.lotSize);
       if (size < spec.minOrderSize) break;
       committed += size;
       quotes.push({ side, price, size, level });

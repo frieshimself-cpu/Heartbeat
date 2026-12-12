@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "test": "node --import tsx --test test/*.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "sim": "node --import tsx src/sim/simulate.ts"
   },
   "dependencies": {
     "@solana/web3.js": "^1.99.0"

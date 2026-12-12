@@ -13,12 +13,16 @@ export interface Quote {
 
 export interface Fill {
   signature: string;
+  fillIndex: number;
+  slot: number;
   ts: number; // ms
-  side: Side; // side of OUR order
-  price: number;
-  size: number;
-  maker: string;
+  marketId: string;
+  maker: string | null; // null when the counterparty is an AMM pool
   taker: string;
+  takerSide: Side; // "bid" = taker bought base
+  price: number;
+  baseQty: number;
+  quoteSol: number;
 }
 
 export interface MarketSpec {
@@ -28,11 +32,32 @@ export interface MarketSpec {
   minOrderSize: number; // tokens
 }
 
+export interface TxResult {
+  ok: boolean;
+  signature?: string;
+  error?: string;
+}
+
 export interface Venue {
   spec(): MarketSpec;
   /** Replace all of our resting orders with `quotes`. Must be post-only with self-trade prevention. */
-  replaceQuotes(quotes: Quote[]): Promise<void>;
-  cancelAll(): Promise<void>;
-  /** Taker swap used only by the rebalancer. Returns fill or null if rejected. */
-  marketSwap(side: Side, size: number, maxSlippageBps: number): Promise<Fill | null>;
+  replaceQuotes(quotes: Quote[]): Promise<TxResult>;
+  cancelAll(): Promise<TxResult>;
+  /** Taker swap used only by the rebalancer. `side` is OUR side: "ask" = sell base. */
+  marketSwap(side: Side, size: number, maxSlippageBps: number): Promise<{ tx: TxResult; fill: Fill | null }>;
+}
+
+export interface PriceFeed {
+  /** Current mid price and the time it was observed on-chain (ms). */
+  mid(): Promise<{ mid: number; ts: number }>;
+}
+
+export interface Balances {
+  baseQty: number; // tokens, including those locked in resting orders
+  quoteSol: number; // SOL available for quoting, including locked; excludes fee reserve
+  feeReserveSol: number; // SOL kept for transaction fees
+}
+
+export interface InventorySource {
+  balances(): Promise<Balances>;
 }

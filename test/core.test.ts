@@ -41,7 +41,7 @@ test("registry tier assertion", () => {
 // ── 2. Quoting ──
 const balanced = { baseQty: 250_000, quoteSol: 5 }; // 5 SOL of token + 5 SOL
 
-test("balanced inventory quotes both sides, no cross, post outside mid", () => {
+test("balanced inventory quotes both sides, no cross, ≥2 SOL per side within 2% of mid", () => {
   const out = buildQuotes({ mid: MID, realizedVolBps1m: 10, inventory: balanced }, spec);
   assert.equal(out.band, "NORMAL");
   const bids = out.quotes.filter((q) => q.side === "bid");
@@ -52,17 +52,25 @@ test("balanced inventory quotes both sides, no cross, post outside mid", () => {
   assert.ok(Math.min(...asks.map((q) => q.price)) > MID);
   // sizes grow outward
   assert.ok(bids[1]!.size > bids[0]!.size);
+  for (const side of [bids, asks]) {
+    assert.ok(side.every((q) => Math.abs(q.price / MID - 1) <= 0.02));
+    assert.ok(side.reduce((a, q) => a + q.price * q.size, 0) >= 2);
+  }
 });
 
-test("long inventory shrinks bids (SKEWED) and drops them (ONE_SIDED)", () => {
+test("long inventory shrinks bids (SKEWED) and keeps only the depth floor far out (DEFENSIVE)", () => {
   const skewed = buildQuotes({ mid: MID, realizedVolBps1m: 10, inventory: { baseQty: 150_000, quoteSol: 2 } }, spec);
   assert.equal(skewed.band, "SKEWED"); // ratio 0.6 → d = 0.1
   const sum = (side: string) => skewed.quotes.filter((q) => q.side === side).reduce((a, q) => a + q.size * q.price, 0);
   assert.ok(sum("bid") < sum("ask"));
 
-  const one = buildQuotes({ mid: MID, realizedVolBps1m: 10, inventory: { baseQty: 200_000, quoteSol: 1.5 } }, spec);
-  assert.equal(one.band, "ONE_SIDED"); // ratio ~0.727
-  assert.ok(one.quotes.every((q) => q.side === "ask"));
+  const def = buildQuotes({ mid: MID, realizedVolBps1m: 10, inventory: { baseQty: 600_000, quoteSol: 5 } }, spec);
+  assert.equal(def.band, "DEFENSIVE"); // ratio ~0.706
+  const defBids = def.quotes.filter((q) => q.side === "bid");
+  assert.equal(defBids.length, 1);
+  assert.ok(Math.abs(defBids[0]!.price / MID - (1 - DEFAULT_QUOTING_PARAMS.depthBandBps / 1e4)) < 1e-6);
+  assert.ok(defBids[0]!.price * defBids[0]!.size >= 2);
+  assert.ok(def.quotes.filter((q) => q.side === "ask").length === DEFAULT_QUOTING_PARAMS.levels);
 
   const stop = buildQuotes({ mid: MID, realizedVolBps1m: 10, inventory: { baseQty: 500_000, quoteSol: 1 } }, spec);
   assert.equal(stop.band, "STOP");
