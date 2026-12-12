@@ -3,7 +3,7 @@
 // `npm run sim` to produce a target report.
 
 import { PaperVenue } from "../venue/paper.ts";
-import { MemoryStore } from "../indexer/store.ts";
+import { MemoryStore, type Store } from "../indexer/store.ts";
 import { WalletRegistry } from "../wallets/architecture.ts";
 import { MarketMakerRunner, DEFAULT_RUNNER_CONFIG } from "../main/runner.ts";
 import { computeTargets, type TargetReport } from "../metrics/targets.ts";
@@ -26,6 +26,7 @@ export interface SimOptions {
   shocks?: { atSec: number; movePct: number }[];
   protocolTakerAtSec?: number[]; // a registry wallet takes from the book (should HALT)
   failureRate?: number;
+  store?: (registry: WalletRegistry) => Store; // defaults to MemoryStore
 }
 
 export const DEFAULT_SIM: SimOptions = {
@@ -75,7 +76,8 @@ export async function simulate(opts: Partial<SimOptions> = {}) {
     { address: SIM_WALLETS.treasury, label: "treasury", tier: "warm", role: "treasury", publishedAt: "2026-12-01T00:00:00Z" },
     { address: SIM_WALLETS.cold, label: "cold reserve", tier: "cold", role: "reserve", publishedAt: "2026-12-01T00:00:00Z" },
   ]);
-  const store = new MemoryStore(registry);
+  const memory = new MemoryStore(registry);
+  const store: Store = o.store ? o.store(registry) : memory;
   const venue = new PaperVenue({
     spec: { id: "sim", tickSize: 1e-11, lotSize: 1, minOrderSize: 100 },
     owner: SIM_WALLETS.maker,
@@ -142,8 +144,13 @@ export async function simulate(opts: Partial<SimOptions> = {}) {
   }
 
   const vol = await store.volume24h("sim", now());
-  const report: TargetReport = computeTargets(runner.log, store.snapshots, vol);
-  return { report, runner, store, venue, registry, split: store.byClassification() };
+  // MemoryStore is always fed too, so reports work whatever the primary store is.
+  if (o.store) {
+    await memory.insertFills(venue.fills);
+    for (const e of runner.log) memory.snapshots.push({ ts: e.ts, wallet: SIM_WALLETS.maker, marketId: "sim", baseQty: 0, quoteSol: 0, mid: e.mid, deviation: 0, band: e.band ?? "STOP" });
+  }
+  const report: TargetReport = computeTargets(runner.log, memory.snapshots, vol);
+  return { report, runner, store: memory, primary: store, venue, registry, vol, end: now(), split: memory.byClassification() };
 }
 
 // CLI: `npm run sim`
