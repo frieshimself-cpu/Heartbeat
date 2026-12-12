@@ -2,7 +2,8 @@
 // default parameters and the rebalancer until config.ts and inventory.ts land.
 
 import type { InventoryState, MarketSpec, QuoteInput, QuoteOutput, QuotingParams, RebalanceDecision, RebalanceParams } from "../types.ts";
-import { buildQuotes as build, inventoryRatio } from "../quote.ts";
+import { buildQuotes as build } from "../quote.ts";
+import { decideRebalance as rebalance } from "../inventory.ts";
 
 export { classifyBand, enforceNoCross, inventoryRatio } from "../quote.ts";
 export type { Band, InventoryState, QuoteInput, QuoteOutput, QuotingParams, RebalanceDecision, RebalanceParams } from "../types.ts";
@@ -30,10 +31,7 @@ export function buildQuotes(input: QuoteInput, spec: MarketSpec, p: QuotingParam
   return build(input, spec, p);
 }
 
-// ── Rebalancer ──────────────────────────────────────────────────────────────
-// The only taker path. Fires only past the hard band, after a cooldown, and
-// only moves inventory back to the OUTER band edge (not to target), so it
-// cannot be used to churn volume.
+// ── Rebalancer (implementation in src/inventory.ts) ─────────────────────────
 
 export const DEFAULT_REBALANCE_PARAMS: RebalanceParams = {
   triggerDeviation: 0.25,
@@ -49,26 +47,9 @@ export function decideRebalance(args: {
   now: number;
   lastRebalanceAt: number;
   rebalancedLast24hSol: number;
-  takerDisabled: boolean; // set by circuit breaker
+  takerDisabled: boolean;
   quoting?: QuotingParams;
   params?: RebalanceParams;
 }): RebalanceDecision | null {
-  const q = args.quoting ?? DEFAULT_QUOTING_PARAMS;
-  const r = args.params ?? DEFAULT_REBALANCE_PARAMS;
-  if (args.takerDisabled) return null;
-  if (args.now - args.lastRebalanceAt < r.cooldownMs) return null;
-
-  const { mid, inventory } = args;
-  const total = inventory.baseQty * mid + inventory.quoteSol;
-  const d = inventoryRatio(inventory, mid) - q.targetRatio;
-  if (Math.abs(d) < r.triggerDeviation) return null;
-
-  // Move value so that |d| lands on outerBand.
-  const targetDev = Math.sign(d) * q.outerBand;
-  const neededSol = Math.abs(d - targetDev) * total;
-  const budget = Math.min(r.maxSwapNotionalSol, r.maxDailyNotionalSol - args.rebalancedLast24hSol);
-  const sol = Math.min(neededSol, budget);
-  if (sol <= 0) return null;
-
-  return { side: d > 0 ? "ask" : "bid", size: sol / mid };
+  return rebalance({ ...args, quoting: args.quoting ?? DEFAULT_QUOTING_PARAMS, params: args.params ?? DEFAULT_REBALANCE_PARAMS });
 }
