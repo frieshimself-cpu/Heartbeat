@@ -79,7 +79,7 @@ export function buildQuotes(input: QuoteInput, spec: MarketSpec, p: QuotingParam
       // DEFENSIVE: depth floor only, at the far edge of the depth band.
       const price = roundPrice(side, mid * (1 + (sign * p.depthBandBps) / 1e4), spec.tickSize);
       const size = floorTo(Math.min(p.minDepthSol / price, budgetTokens), spec.lotSize);
-      if (price > 0 && size >= spec.minOrderSize) quotes.push({ side, price, size, level: 0, offsetBps: sign * p.depthBandBps });
+      if (price > 0 && size >= spec.minOrderSize) quotes.push({ side, price, size, level: 0, offsetBps: sign * p.depthBandBps, postOnly: true });
       continue;
     }
 
@@ -104,7 +104,7 @@ export function buildQuotes(input: QuoteInput, spec: MarketSpec, p: QuotingParam
       const size = floorTo(Math.min(notionals[level]! / price, budgetTokens - committed), spec.lotSize);
       if (size < spec.minOrderSize) break;
       committed += size;
-      quotes.push({ side, price, size, level, offsetBps });
+      quotes.push({ side, price, size, level, offsetBps, postOnly: true });
     }
   }
 

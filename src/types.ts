@@ -1,5 +1,13 @@
-// Shared types for the Heartbeat market maker.
-// Every module imports its data shapes from here; behaviour lives elsewhere.
+// Shared types for the Heartbeat market maker. This file is the frozen
+// contract: every module imports its data shapes from here.
+//
+// Contract:
+//   1. LP ownership       protocol-owned liquidity in the PumpSwap pool; deposit/withdraw only, never swaps
+//   2. Maker-side quoting post-only resting orders; the bounded rebalancer is the only taker path
+//   3. Exposure caps      hard limits on token value held, LP value, and resting order notional
+//   4. Priority fee cap   every transaction's priority fee is clamped to a ceiling
+//   5. Batched claims     creator fees claimed in batches, skipped below the claim threshold
+//   6. Dashboard fields   everything above is published (DashboardSummary)
 
 // ── Market primitives ───────────────────────────────────────────────────────
 
@@ -12,13 +20,14 @@ export interface MarketSpec {
   minOrderSize: number; // tokens
 }
 
-/** A resting post-only order we want on the book. */
+/** A maker-side resting order. Post-only: it can never take liquidity. */
 export interface Quote {
   side: Side;
   price: number; // SOL per token
   size: number; // tokens
   level: number; // 0 = closest to mid
-  offsetBps: number; // signed distance from mid at the configured offset: negative for bids, positive for asks
+  offsetBps: number; // signed distance from mid: negative for bids, positive for asks
+  postOnly: true;
 }
 
 /** One fill on a tracked market, ours or anyone's. */
@@ -40,11 +49,12 @@ export interface TxResult {
   ok: boolean;
   signature?: string;
   error?: string;
+  priorityFeeSol?: number; // priority fee actually paid
 }
 
-// ── Venue / pool / balances ─────────────────────────────────────────────────
+// ── Venue / price / balances ────────────────────────────────────────────────
 
-/** Order-book venue: passive quotes only, plus the rebalancer's taker swap. */
+/** Order-book venue: maker-side quotes only, plus the rebalancer's taker swap. */
 export interface Venue {
   spec(): MarketSpec;
   /** Replace all of our resting orders. Must be post-only with self-trade prevention. */
@@ -59,19 +69,9 @@ export interface PriceFeed {
   mid(): Promise<{ mid: number; ts: number }>;
 }
 
-/** Constant-product pool state, as read from chain. */
-export interface PoolReserves {
-  pool: string;
-  baseReserve: number; // tokens
-  quoteReserve: number; // SOL
-  feeBps: number; // total swap fee charged by the pool
-  slot: number;
-  ts: number; // ms, when observed
-}
-
 export interface Balances {
-  baseQty: number; // tokens, including those locked in resting orders
-  quoteSol: number; // SOL for quoting, including locked; excludes fee reserve
+  baseQty: number; // tokens, including those locked in resting orders (excludes LP)
+  quoteSol: number; // SOL for quoting, including locked; excludes fee reserve and LP
   feeReserveSol: number; // SOL kept for transaction fees
 }
 
@@ -79,17 +79,103 @@ export interface InventorySource {
   balances(): Promise<Balances>;
 }
 
+// ── Pool and LP ownership ───────────────────────────────────────────────────
+
+/** Constant-product pool state, as read from chain. */
+export interface PoolReserves {
+  pool: string;
+  baseMint: string;
+  quoteMint: string;
+  lpMint: string;
+  baseReserve: number; // tokens
+  quoteReserve: number; // SOL
+  lpSupply: number; // LP tokens outstanding
+  feeBps: number; // total swap fee charged by the pool
+  slot: number;
+  ts: number; // ms, when observed
+}
+
+/** Our LP position in one pool, valued from current reserves. */
+export interface LpPosition {
+  pool: string;
+  owner: string; // registry wallet holding the LP tokens
+  lpTokens: number;
+  shareOfPool: number; // lpTokens / lpSupply, 0..1
+  baseQty: number; // underlying tokens
+  quoteSol: number; // underlying SOL
+  valueSol: number; // quoteSol + baseQty * mid
+  ts: number;
+}
+
+export interface LpParams {
+  pool: string;
+  owner: string; // registry wallet (hot tier, role "lp_owner")
+  targetValueSol: number; // desired LP value
+  rebalanceToleranceFrac: number; // act only when |value - target| / target exceeds this
+  maxDepositPerTxSol: number; // SOL side of one deposit
+  maxWithdrawPerTxSol: number;
+  maxSlippageBps: number; // on the LP-token amount
+  cooldownMs: number;
+}
+
+/** Deposit/withdraw only. LP management never swaps. */
+export type LpAction =
+  | { kind: "none"; reason: string }
+  | { kind: "deposit"; pool: string; quoteSol: number; maxBaseQty: number; minLpTokens: number }
+  | { kind: "withdraw"; pool: string; lpTokens: number; minBaseQty: number; minQuoteSol: number };
+
+// ── Exposure caps ───────────────────────────────────────────────────────────
+
+export interface ExposureCaps {
+  maxTokenValueSol: number; // token held across maker wallets + LP underlying, at mid
+  maxLpValueSol: number; // total LP position value
+  maxLpShareOfPool: number; // 0..1
+  maxRestingNotionalPerSideSol: number; // sum of resting quotes per side
+  maxOrderNotionalSol: number; // any single quote
+}
+
+export interface ExposureState {
+  tokenValueSol: number;
+  lpValueSol: number;
+  lpShareOfPool: number;
+  restingBidSol: number;
+  restingAskSol: number;
+}
+
+export interface ExposureBreach {
+  cap: keyof ExposureCaps;
+  value: number;
+  limit: number;
+}
+
+// ── Priority fees ───────────────────────────────────────────────────────────
+
+export interface PriorityFeePolicy {
+  ceilingMicroLamportsPerCu: number; // hard ceiling; never exceeded
+  floorMicroLamportsPerCu: number;
+  percentile: number; // of recent prioritization fees, 0..100
+  computeUnitLimit: number; // CU limit set on every transaction
+  maxPriorityFeePerTxSol: number; // ceiling expressed per transaction
+}
+
+export interface PriorityFeeQuote {
+  microLamportsPerCu: number; // after clamping
+  computeUnitLimit: number;
+  feeSol: number; // microLamportsPerCu * computeUnitLimit / 1e15
+  clamped: boolean; // true if the market rate was above the ceiling
+}
+
 // ── Wallets ─────────────────────────────────────────────────────────────────
 
 export type Tier = "cold" | "warm" | "hot";
-export type Role = "treasury" | "maker" | "fee_claimer" | "reserve";
+export type Role = "treasury" | "maker" | "fee_claimer" | "lp_owner" | "reserve";
 
 export interface RegistryEntry {
   address: string;
   label: string; // public, human-readable
   tier: Tier;
   role: Role;
-  market?: string; // market id for maker wallets
+  market?: string; // market id for maker wallets, pool for lp_owner
   publishedAt: string; // ISO time the address was published
   retiredAt?: string;
 }
@@ -105,12 +191,12 @@ export interface EncryptedKeyFile {
 }
 
 export interface FundingPolicy {
-  hotLowWatermarkSol: number; // top up when hot SOL falls below this
-  hotTargetSol: number; // top up to this level
-  hotHighWatermarkSol: number; // sweep excess above this back to warm
+  hotLowWatermarkSol: number;
+  hotTargetSol: number;
+  hotHighWatermarkSol: number;
   maxTopUpPerTransferSol: number;
-  maxTopUpPer24hSol: number; // across all hot wallets
-  warmMinReserveSol: number; // warm never drops below this
+  maxTopUpPer24hSol: number;
+  warmMinReserveSol: number;
 }
 
 export type FundingAction =
@@ -134,18 +220,18 @@ export interface QuotingParams {
   innerBand: number;
   outerBand: number;
   hardBand: number;
-  baseSpreadBps: number; // full spread at zero vol
-  minSpreadBps: number; // floor on full spread
-  volSpreadMult: number; // added full-spread bps per 1bps of 1-min realized vol
-  skewBpsAtOuter: number; // reservation-price shift when |d| == outerBand
-  levels: number; // levels per side
-  levelStepBps: number; // preferred distance between levels
-  minLevelStepBps: number; // never compress below this
-  baseLevelNotionalSol: number; // size of level 0, SOL notional
-  levelSizeGrowth: number; // multiplier per level outward
-  maxSideInventoryFrac: number; // max fraction of inventory committed per side
-  depthBandBps: number; // levels placed within this distance of mid when possible
-  minDepthSol: number; // each quoted side carries at least this within depthBandBps, budget permitting
+  baseSpreadBps: number;
+  minSpreadBps: number;
+  volSpreadMult: number;
+  skewBpsAtOuter: number;
+  levels: number;
+  levelStepBps: number;
+  minLevelStepBps: number;
+  baseLevelNotionalSol: number;
+  levelSizeGrowth: number;
+  maxSideInventoryFrac: number;
+  depthBandBps: number;
+  minDepthSol: number;
 }
 
 export interface InventoryState {
@@ -155,7 +241,7 @@ export interface InventoryState {
 
 export interface QuoteInput {
   mid: number;
-  realizedVolBps1m: number; // stdev of 1-min returns, bps
+  realizedVolBps1m: number;
   inventory: InventoryState;
   spreadMultiplier?: number; // >1 when the breaker is in WIDEN
 }
@@ -183,21 +269,15 @@ export interface RebalanceDecision {
   size: number; // tokens
 }
 
-// ── Creator-fee claims ──────────────────────────────────────────────────────
-
-export interface FeeSource {
-  /** Creator fees currently claimable, in SOL. */
-  accruedSol(): Promise<number>;
-  /** Claim all accrued fees to `destination`. */
-  claim(destination: string): Promise<{ signature: string; sol: number }>;
-}
+// ── Batched claims ──────────────────────────────────────────────────────────
 
 export interface ClaimParams {
   pollIntervalMs: number;
   minIntervalMs: number;
   maxIntervalMs: number;
-  minClaimSol: number;
-  claimThresholdSol: number;
+  minClaimSol: number; // per-reward dust floor
+  claimThresholdSol: number; // batch total that triggers an immediate claim
+  maxInstructionsPerTx: number;
   backoffBaseMs: number;
   backoffMaxMs: number;
 }
@@ -220,22 +300,22 @@ export interface ClaimRecord {
   destination: string;
   reason: ClaimReason;
   ts: number;
+  priorityFeeSol?: number;
 }
 
 /** Fees waiting in one creator's vaults (bonding curve + AMM), not yet claimed. */
 export interface PendingReward {
-  creator: string; // registry wallet that receives the fees and must sign the claim
+  creator: string; // registry wallet that receives the fees and signs the claim
   sol: number;
 }
 
-/** Where pending rewards come from and how to claim them. */
 export interface RewardSource {
   pending(): Promise<PendingReward[]>;
   /** Instructions that claim one creator's pending rewards into the creator wallet. */
   claimInstructions(r: PendingReward, feePayer: string): Promise<import("@solana/web3.js").TransactionInstruction[]>;
 }
 
-/** One planned claim transaction: rewards whose instructions fit together. */
+/** One planned claim transaction. */
 export interface ClaimBatch {
   rewards: PendingReward[];
   sol: number;
@@ -275,6 +355,7 @@ export interface RiskSnapshot {
   recentTxOk: boolean[];
   selfTradeDetected: boolean;
   volume24h: { protocolInitiatedSol: number; totalSol: number };
+  exposureBreaches?: ExposureBreach[];
 }
 
 export type BreakerMode = "RUNNING" | "WIDEN" | "PAUSED" | "HALTED";
@@ -293,6 +374,20 @@ export interface BreakerState {
   spreadMultiplier: number;
   takerDisabled: boolean;
   trips: BreakerTrip[];
+}
+
+// ── The frozen contract, as one value ───────────────────────────────────────
+
+export interface Contract {
+  version: number;
+  quoting: QuotingParams;
+  rebalance: RebalanceParams;
+  lp: LpParams | null; // null until a pool position is configured
+  exposure: ExposureCaps;
+  priorityFee: PriorityFeePolicy;
+  claims: ClaimParams;
+  funding: FundingPolicy;
+  breakers: BreakerThresholds;
 }
 
 // ── Disclosure / dashboard ──────────────────────────────────────────────────
@@ -323,6 +418,17 @@ export interface TransferRecord {
   to: string;
   sol: number;
   kind: "top_up" | "sweep" | "manual_cold";
+}
+
+export interface LpEventRecord {
+  signature: string;
+  ts: number;
+  pool: string;
+  owner: string;
+  kind: "deposit" | "withdraw";
+  lpTokens: number;
+  baseQty: number;
+  quoteSol: number;
 }
 
 export interface Store {
@@ -366,9 +472,10 @@ export interface TargetReport {
   pass: Record<string, boolean | null>;
 }
 
-/** Public dashboard payload served from the read-only API. */
+/** Public dashboard payload. Every contract item has a field here. */
 export interface DashboardSummary {
   generatedAt: string;
+  contract: { version: number; effectiveAt: string; params: Contract };
   registry: RegistryEntry[];
   volumeDaily: {
     marketId: string;
@@ -382,6 +489,10 @@ export interface DashboardSummary {
     protocolInitiatedPct: number | null;
   }[];
   volume24h: (Volume24h & { marketId: string })[];
+  lpPositions: LpPosition[];
+  lpEvents: { signature: string; at: string; pool: string; owner: string; kind: LpEventRecord["kind"]; lpTokens: number; baseQty: number; quoteSol: number }[];
+  exposure: { state: ExposureState; caps: ExposureCaps; breaches: ExposureBreach[] };
+  priorityFees24h: { txCount: number; totalSol: number; maxMicroLamportsPerCu: number; ceilingMicroLamportsPerCu: number; clampedCount: number };
   claims: { signature: string; claimedAt: string; sol: number; destination: string; reason: ClaimReason }[];
   transfers: { signature: string; sentAt: string; from: string; to: string; sol: number; kind: TransferRecord["kind"] }[];
   breakerEvents: { at: string; marketId: string | null; rule: string; mode: BreakerMode; value: number; threshold: number }[];

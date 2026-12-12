@@ -12,6 +12,7 @@ export const DEFAULT_CLAIM_PARAMS: ClaimParams = {
   maxIntervalMs: 60 * 60_000,
   minClaimSol: 0.01,
   claimThresholdSol: 0.5,
+  maxInstructionsPerTx: 8,
   backoffBaseMs: 10_000,
   backoffMaxMs: 15 * 60_000,
 };
