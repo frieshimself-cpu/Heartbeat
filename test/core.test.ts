@@ -141,3 +141,11 @@ test("HALT is sticky until manual reset; PAUSE expires", () => {
   assert.equal(evaluateBreakers(paused, snap({ now: 1_000_000 + 60_000, lastPriceUpdateAt: 1_059_000 })).mode, "PAUSED");
   assert.equal(evaluateBreakers(paused, snap({ now: 1_000_000 + 11 * 60_000, lastPriceUpdateAt: 1_659_000 })).mode, "RUNNING");
 });
+
+test("config: shipped contract validates; inconsistent ones are rejected", async () => {
+  const { CONTRACT, validateContract, assertFeeScheduleLoaded } = await import("../src/config.ts");
+  assert.doesNotThrow(() => validateContract(CONTRACT));
+  assert.throws(() => validateContract({ ...CONTRACT, breakers: { ...CONTRACT.breakers, protocolTakerShareMaxPct: 50 } }), /I2/);
+  assert.throws(() => validateContract({ ...CONTRACT, priorityFee: { ...CONTRACT.priorityFee, ceilingMicroLamportsPerCu: 1_000_000 } }), /ceiling/);
+  assert.throws(() => assertFeeScheduleLoaded(null, 0), /not loaded/);
+});
