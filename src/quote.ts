@@ -11,7 +11,9 @@
 //   [hard, ∞)       STOP       no quotes; rebalancer and/or breaker take over
 //
 // Every quote is a passive (post-only) resting order. Bids never reach our own
-// best ask, and neither side is ever placed through mid.
+// best ask, and neither side is ever placed through mid. Each quote carries its
+// signed offset from mid (negative = bid, positive = ask) as configured, before
+// tick rounding; signing transactions is the venue adapter's job, not this module's.
 
 import type {
   Band, InventoryState, MarketSpec, Quote, QuoteInput, QuoteOutput, QuotingParams, Side,
@@ -77,7 +79,7 @@ export function buildQuotes(input: QuoteInput, spec: MarketSpec, p: QuotingParam
       // DEFENSIVE: depth floor only, at the far edge of the depth band.
       const price = roundPrice(side, mid * (1 + (sign * p.depthBandBps) / 1e4), spec.tickSize);
       const size = floorTo(Math.min(p.minDepthSol / price, budgetTokens), spec.lotSize);
-      if (price > 0 && size >= spec.minOrderSize) quotes.push({ side, price, size, level: 0 });
+      if (price > 0 && size >= spec.minOrderSize) quotes.push({ side, price, size, level: 0, offsetBps: sign * p.depthBandBps });
       continue;
     }
 
@@ -96,12 +98,13 @@ export function buildQuotes(input: QuoteInput, spec: MarketSpec, p: QuotingParam
 
     let committed = 0;
     for (let level = 0; level < p.levels; level++) {
-      const price = roundPrice(side, mid * (1 + (sign * (off0 + level * step)) / 1e4), spec.tickSize);
+      const offsetBps = sign * (off0 + level * step);
+      const price = roundPrice(side, mid * (1 + offsetBps / 1e4), spec.tickSize);
       if (price <= 0) break;
       const size = floorTo(Math.min(notionals[level]! / price, budgetTokens - committed), spec.lotSize);
       if (size < spec.minOrderSize) break;
       committed += size;
-      quotes.push({ side, price, size, level });
+      quotes.push({ side, price, size, level, offsetBps });
     }
   }
 

@@ -9,10 +9,13 @@
     "sim": "node --import tsx src/sim/simulate.ts"
   },
   "dependencies": {
+    "@pump-fun/pump-sdk": "^4.3.1",
     "@solana/web3.js": "^1.99.0",
+    "bn.js": "^5.2.5",
     "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@types/bn.js": "^5.2.0",
     "@types/node": "^26.6.12",
     "@types/pg": "^8.23.1",
     "tsx": "^4.23.15",

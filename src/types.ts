@@ -18,6 +18,7 @@ export interface Quote {
   price: number; // SOL per token
   size: number; // tokens
   level: number; // 0 = closest to mid
+  offsetBps: number; // signed distance from mid at the configured offset: negative for bids, positive for asks
 }
 
 /** One fill on a tracked market, ours or anyone's. */
@@ -219,6 +220,25 @@ export interface ClaimRecord {
   destination: string;
   reason: ClaimReason;
   ts: number;
+}
+
+/** Fees waiting in one creator's vaults (bonding curve + AMM), not yet claimed. */
+export interface PendingReward {
+  creator: string; // registry wallet that receives the fees and must sign the claim
+  sol: number;
+}
+
+/** Where pending rewards come from and how to claim them. */
+export interface RewardSource {
+  pending(): Promise<PendingReward[]>;
+  /** Instructions that claim one creator's pending rewards into the creator wallet. */
+  claimInstructions(r: PendingReward, feePayer: string): Promise<import("@solana/web3.js").TransactionInstruction[]>;
+}
+
+/** One planned claim transaction: rewards whose instructions fit together. */
+export interface ClaimBatch {
+  rewards: PendingReward[];
+  sol: number;
 }
 
 // ── Risk ────────────────────────────────────────────────────────────────────

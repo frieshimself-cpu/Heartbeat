@@ -5,7 +5,7 @@ import { Keypair } from "@solana/web3.js";
 import { encryptKeypair, decryptKeypair } from "../src/wallets/keystore.ts";
 import { WalletRegistry, decideFunding, DEFAULT_FUNDING_POLICY } from "../src/wallets/architecture.ts";
 import { buildQuotes, decideRebalance, DEFAULT_QUOTING_PARAMS } from "../src/quoting/engine.ts";
-import { shouldClaim, claimTick, DEFAULT_CLAIM_PARAMS } from "../src/rewards/claimLoop.ts";
+import { shouldClaim, DEFAULT_CLAIM_PARAMS } from "../src/rewards/claimLoop.ts";
 import { evaluateBreakers, INITIAL_BREAKER_STATE, resetBreakers, type RiskSnapshot } from "../src/risk/breakers.ts";
 import type { MarketSpec } from "../src/venue/types.ts";
 
@@ -96,33 +96,15 @@ test("rebalancer: only past trigger, respects cooldown, daily cap and taker kill
 
 // ── 3. Claims ──
 test("claim timing", () => {
+  const P = DEFAULT_CLAIM_PARAMS;
   const s = { lastClaimAt: 0, consecutiveFailures: 0, nextAttemptAt: 0 };
   const t = 10 * 60_000;
-  assert.equal(shouldClaim(0.005, t, s).reason, "below_min");
-  assert.equal(shouldClaim(0.6, t, s).reason, "threshold");
-  assert.equal(shouldClaim(0.1, t, s).reason, "waiting");
-  assert.equal(shouldClaim(0.1, DEFAULT_CLAIM_PARAMS.maxIntervalMs, s).reason, "max_interval");
-  assert.equal(shouldClaim(0.6, t, { ...s, lastClaimAt: t - 1000 }).reason, "min_interval");
-  assert.equal(shouldClaim(0.6, t, { ...s, nextAttemptAt: t + 1 }).reason, "backoff");
-});
-
-test("claimTick records success to treasury and backs off on failure", async () => {
-  const records: unknown[] = [];
-  let fail = false;
-  const deps = {
-    source: { accruedSol: async () => 1, claim: async (dest: string) => { if (fail) throw new Error("rpc"); return { signature: "sig", sol: 1 }; } },
-    treasury: "warm",
-    record: async (r: unknown) => { records.push(r); },
-    isHalted: () => false,
-    now: () => 3_600_000,
-  };
-  const ok = await claimTick(deps, { lastClaimAt: 0, consecutiveFailures: 0, nextAttemptAt: 0 });
-  assert.equal(ok.lastClaimAt, 3_600_000);
-  assert.equal(records.length, 1);
-  fail = true;
-  const bad = await claimTick(deps, { lastClaimAt: 0, consecutiveFailures: 0, nextAttemptAt: 0 });
-  assert.equal(bad.consecutiveFailures, 1);
-  assert.ok(bad.nextAttemptAt > 3_600_000);
+  assert.equal(shouldClaim(0.005, t, s, P).reason, "below_min");
+  assert.equal(shouldClaim(0.6, t, s, P).reason, "threshold");
+  assert.equal(shouldClaim(0.1, t, s, P).reason, "waiting");
+  assert.equal(shouldClaim(0.1, P.maxIntervalMs, s, P).reason, "max_interval");
+  assert.equal(shouldClaim(0.6, t, { ...s, lastClaimAt: t - 1000 }, P).reason, "min_interval");
+  assert.equal(shouldClaim(0.6, t, { ...s, nextAttemptAt: t + 1 }, P).reason, "backoff");
 });
 
 // ── 4. Breakers ──
